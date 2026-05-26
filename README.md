@@ -72,6 +72,43 @@ def limpiar_resena(texto: str, config: dict) -> dict:
     }
 ```
 
+**Código refactorizado** (`procesador.py`):
+
+```python
+import re
+
+
+def limpiar_resena(texto: str, config: dict) -> dict:
+    texto_procesado = texto.strip()
+    texto_procesado = re.sub(r'\s+', ' ', texto_procesado)
+
+    if config.get("lowercase", True):
+        texto_procesado = texto_procesado.lower()
+
+    if config.get("strip_special", True):
+        texto_procesado = re.sub(r'[^a-záéíóúüñA-ZÁÉÍÓÚÜÑ0-9\s.,!?]', '', texto_procesado)
+
+    max_length = config.get("max_length", 1000)
+    if len(texto_procesado) > max_length:
+        texto_procesado = texto_procesado[:max_length]
+
+    palabras = texto_procesado.split()
+    stats = {
+        "longitud": len(texto_procesado),
+        "palabras": len(palabras),
+        "tiene_numeros": any(c.isdigit() for c in texto_procesado),
+    }
+
+    return {
+        "original": texto,
+        "procesado": texto_procesado,
+        "stats": stats,
+        "valido": stats["longitud"] > 0 and stats["palabras"] >= config.get("min_palabras", 3),
+    }
+```
+
+**Por qué cumple KISS:** se eliminó `reduce` y las lambdas encadenadas; cada paso de transformación es una línea condicional explícita. Las estadísticas `ratio_espacios` y `densidad_lexica` (nunca usadas) se eliminaron.
+
 **Tu tarea:**
 
 1. Reescribe `limpiar_resena` eliminando el `reduce` y las lambdas encadenadas
@@ -201,6 +238,102 @@ def crear_producto(nombre: str, categoria: str) -> dict:
         conn.close()
 ```
 
+**Código refactorizado** (`repositorio.py` — parte DRY):
+
+```python
+import psycopg2
+from contextlib import contextmanager
+from fastapi import HTTPException
+
+DATABASE_URL = "postgresql://user:pass@localhost/resenas"
+
+
+@contextmanager
+def conexion_db():
+    conn = psycopg2.connect(DATABASE_URL)
+    try:
+        yield conn
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception as e:
+        conn.rollback()
+        raise HTTPException(500, str(e))
+    finally:
+        conn.close()
+
+
+def obtener_o_404(cursor, query: str, params: tuple, mensaje_error: str) -> tuple:
+    cursor.execute(query, params)
+    row = cursor.fetchone()
+    if not row:
+        raise HTTPException(404, mensaje_error)
+    return row
+
+
+def crear_resena(usuario_id: int, producto_id: int, texto: str, puntuacion: int) -> dict:
+    with conexion_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO resenas (usuario_id, producto_id, texto, puntuacion) VALUES (%s, %s, %s, %s) RETURNING id",
+            (usuario_id, producto_id, texto, puntuacion)
+        )
+        return {"id": cursor.fetchone()[0]}
+
+
+def obtener_resena(id: int) -> dict:
+    with conexion_db() as conn:
+        cursor = conn.cursor()
+        row = obtener_o_404(
+            cursor,
+            "SELECT id, usuario_id, producto_id, texto, puntuacion FROM resenas WHERE id = %s",
+            (id,), f"Reseña {id} no encontrada"
+        )
+        return {"id": row[0], "usuario_id": row[1], "producto_id": row[2], "texto": row[3], "puntuacion": row[4]}
+
+
+def eliminar_resena(id: int) -> bool:
+    with conexion_db() as conn:
+        cursor = conn.cursor()
+        obtener_o_404(cursor, "SELECT id FROM resenas WHERE id = %s", (id,), f"Reseña {id} no encontrada")
+        cursor.execute("DELETE FROM resenas WHERE id = %s", (id,))
+        return True
+
+
+def crear_usuario(nombre: str, email: str) -> dict:
+    with conexion_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO usuarios (nombre, email) VALUES (%s, %s) RETURNING id",
+            (nombre, email)
+        )
+        return {"id": cursor.fetchone()[0]}
+
+
+def obtener_usuario(id: int) -> dict:
+    with conexion_db() as conn:
+        cursor = conn.cursor()
+        row = obtener_o_404(
+            cursor,
+            "SELECT id, nombre, email FROM usuarios WHERE id = %s",
+            (id,), f"Usuario {id} no encontrado"
+        )
+        return {"id": row[0], "nombre": row[1], "email": row[2]}
+
+
+def crear_producto(nombre: str, categoria: str) -> dict:
+    with conexion_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO productos (nombre, categoria) VALUES (%s, %s) RETURNING id",
+            (nombre, categoria)
+        )
+        return {"id": cursor.fetchone()[0]}
+```
+
+**Por qué cumple DRY:** el bloque `conn/cursor/try/finally` existe una sola vez en `conexion_db()`. La lógica "buscar o lanzar 404" vive en `obtener_o_404`. Añadir un nuevo recurso (ej. categorías) solo requiere escribir el SQL.
+
 **Tu tarea:**
 
 1. Identifica los 3 patrones duplicados
@@ -278,6 +411,70 @@ class AnalizadorResenas:
         return {**analisis, "resena_id": resena_id}
 ```
 
+**Código refactorizado** (`analizador.py` — parte SRP):
+
+```python
+class ValidadorTexto:
+    def validar(self, texto: str) -> None:
+        if len(texto.strip()) < 10:
+            raise ValueError("La reseña es demasiado corta")
+
+
+class ClienteOpenAI:
+    def __init__(self):
+        self.llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+    def analizar_texto(self, texto: str) -> dict:
+        respuesta = self.llm.invoke([HumanMessage(content=f"...")])
+        try:
+            return json.loads(respuesta.content)
+        except json.JSONDecodeError:
+            return {"sentimiento": "neutro", "aspectos": [], "resumen": texto[:50]}
+
+
+class RepositorioAnalisisPostgres:
+    def guardar(self, resena_id: int, analisis: dict) -> None:
+        conn = psycopg2.connect(DATABASE_URL)
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO analisis (...) VALUES (%s, %s, %s, %s, %s)", (...))
+        conn.commit()
+        conn.close()
+
+
+class AlertaEmail:
+    def enviar_alerta(self, mensaje: str) -> None:
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as smtp:
+            smtp.starttls()
+            smtp.login(EMAIL_FROM, "password123")
+            smtp.sendmail(EMAIL_FROM, EMAIL_ADMIN, mensaje)
+
+
+class AuditorLogger:
+    def registrar(self, evento: dict) -> None:
+        logging.info(json.dumps(evento))
+
+
+class AnalizadorResenas:
+    def __init__(self, validador, llm, repo, alertas, auditor):
+        self.validador = validador
+        self.llm = llm
+        self.repo = repo
+        self.alertas = alertas
+        self.auditor = auditor
+
+    def analizar(self, resena_id: int, texto: str) -> dict:
+        self.validador.validar(texto)
+        analisis = self.llm.analizar_texto(texto)
+        self.repo.guardar(resena_id, analisis)
+        if analisis["sentimiento"] == "negativo":
+            self.alertas.enviar_alerta(f"Reseña negativa #{resena_id}:\n{texto[:200]}")
+        self.auditor.registrar({"evento": "resena_analizada", "resena_id": resena_id,
+                                "sentimiento": analisis["sentimiento"], "timestamp": datetime.now().isoformat()})
+        return {**analisis, "resena_id": resena_id}
+```
+
+**Por qué cumple SRP:** cada clase tiene exactamente una razón para cambiar: cambiar el proveedor de email solo toca `AlertaEmail`; cambiar la BD solo toca `RepositorioAnalisisPostgres`; `AnalizadorResenas` solo orquesta (6 líneas).
+
 **Tu tarea:**
 
 1. Identifica las 5 responsabilidades de `AnalizadorResenas`
@@ -339,6 +536,79 @@ def generar_reporte_resenas(resenas: list[dict], formato: str) -> str:
     else:
         raise ValueError(f"Formato no soportado: {formato}")
 ```
+
+**Código refactorizado** (`reportes.py`):
+
+```python
+import csv, io, json
+from abc import ABC, abstractmethod
+from datetime import datetime
+
+
+class GeneradorReporte(ABC):
+    @abstractmethod
+    def generar(self, resenas: list[dict]) -> str: ...
+
+
+class ReporteCSV(GeneradorReporte):
+    def generar(self, resenas: list[dict]) -> str:
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=["id", "producto", "puntuacion", "sentimiento"])
+        writer.writeheader()
+        writer.writerows(resenas)
+        return output.getvalue()
+
+
+class ReporteJSON(GeneradorReporte):
+    def generar(self, resenas: list[dict]) -> str:
+        total = len(resenas)
+        promedio = sum(r["puntuacion"] for r in resenas) / total if total else 0
+        return json.dumps({
+            "fecha": datetime.now().strftime("%Y-%m-%d"),
+            "resenas": resenas,
+            "resumen": {"total": total, "puntuacion_media": round(promedio, 2)}
+        }, ensure_ascii=False, indent=2)
+
+
+class ReporteTXT(GeneradorReporte):
+    def generar(self, resenas: list[dict]) -> str:
+        total = len(resenas)
+        promedio = sum(r["puntuacion"] for r in resenas) / total if total else 0
+        fecha = datetime.now().strftime("%Y-%m-%d")
+        lineas = [f"REPORTE DE RESEÑAS — {fecha}", "=" * 40]
+        for r in resenas:
+            lineas.append(f"  #{r['id']} {r['producto']:25} {r['puntuacion']}/5  {r['sentimiento']}")
+        lineas.append("=" * 40)
+        lineas.append(f"  Media: {promedio:.2f}/5 sobre {total} reseñas")
+        return "\n".join(lineas)
+
+
+class ReporteMarkdown(GeneradorReporte):  # añadido sin tocar nada anterior
+    def generar(self, resenas: list[dict]) -> str:
+        total = len(resenas)
+        promedio = sum(r["puntuacion"] for r in resenas) / total if total else 0
+        fecha = datetime.now().strftime("%Y-%m-%d")
+        lineas = [
+            f"# Reporte de reseñas — {fecha}", "",
+            "| Producto | Puntuación | Sentimiento |",
+            "|----------|------------|-------------|",
+        ]
+        for r in resenas:
+            lineas.append(f"| {r['producto']} | {r['puntuacion']}/5 | {r['sentimiento']} |")
+        lineas.append("")
+        lineas.append(f"**Media: {promedio:.2f}/5 · Total: {total} reseñas**")
+        return "\n".join(lineas)
+
+
+FORMATOS: dict[str, type[GeneradorReporte]] = {
+    "csv": ReporteCSV,
+    "json": ReporteJSON,
+    "txt": ReporteTXT,
+    "md": ReporteMarkdown,
+}
+```
+
+**Por qué cumple OCP:** `ReporteMarkdown` se creó sin modificar `ReporteCSV`, `ReporteJSON` ni `ReporteTXT`. El endpoint usa `FORMATOS[formato]()` — añadir un nuevo formato es solo añadir una clase y una entrada al dict.
 
 **Tu tarea:**
 
@@ -471,6 +741,70 @@ def procesar_adjuntos(storage: Almacenamiento, nombres: list[str]) -> dict:
     return resultados
 ```
 
+**Código refactorizado** (`almacenamiento.py`):
+
+```python
+from abc import ABC, abstractmethod
+from pathlib import Path
+
+
+class AlmacenamientoLectura(ABC):
+    @abstractmethod
+    def obtener(self, nombre: str) -> bytes: ...   # raises FileNotFoundError si no existe
+    @abstractmethod
+    def listar(self) -> list[str]: ...
+
+
+class AlmacenamientoEscritura(AlmacenamientoLectura):
+    @abstractmethod
+    def guardar(self, nombre: str, contenido: bytes) -> str: ...
+    @abstractmethod
+    def eliminar(self, nombre: str) -> bool: ...   # True si eliminó, False si no existía
+
+
+class AlmacenamientoLocal(AlmacenamientoEscritura):
+    # ... igual que antes (sin cambios)
+
+
+class AlmacenamientoSoloLectura(AlmacenamientoLectura):  # ya NO hereda de Almacenamiento completo
+    """Solo implementa obtener y listar — sin guardar ni eliminar."""
+    def obtener(self, nombre: str) -> bytes:
+        ruta = self.directorio / nombre
+        if not ruta.exists():
+            raise FileNotFoundError(f"{nombre} no encontrado")
+        return ruta.read_bytes()
+
+    def listar(self) -> list[str]:
+        return [f.name for f in self.directorio.iterdir() if f.is_file()]
+
+
+class AlmacenamientoConCache(AlmacenamientoEscritura):
+    def obtener(self, nombre: str) -> bytes:      # retorna bytes, NUNCA None
+        if nombre in self.cache:
+            return self.cache[nombre]
+        datos = self.base.obtener(nombre)          # re-lanza FileNotFoundError si no existe
+        self.cache[nombre] = datos
+        return datos
+
+
+def procesar_adjuntos(storage: AlmacenamientoLectura, nombres: list[str]) -> dict:
+    resultados = {}
+    for nombre in nombres:
+        try:
+            contenido = storage.obtener(nombre)
+            resultados[nombre] = f"{len(contenido)}_bytes"
+        except FileNotFoundError:
+            resultados[nombre] = "no_encontrado"
+    return resultados   # sin checks de None ni PermissionError
+```
+
+**Líneas que violaban LSP:**
+- `AlmacenamientoSoloLectura.guardar` → lanzaba `PermissionError` cuando el contrato de `Almacenamiento` promete guardar
+- `AlmacenamientoSoloLectura.eliminar` → ídem
+- `AlmacenamientoConCache.obtener` → declaraba `bytes | None` cuando el padre promete `bytes`; devolvía `None` en vez de relanzar `FileNotFoundError`
+
+**Solución:** separar la jerarquía en `AlmacenamientoLectura` y `AlmacenamientoEscritura`. `AlmacenamientoSoloLectura` implementa solo `AlmacenamientoLectura` — ya no tiene métodos de escritura que violen el contrato.
+
 **Tu tarea:**
 
 1. Señala exactamente qué líneas violan LSP y explica por qué
@@ -542,6 +876,60 @@ class RepositorioResenasSoloLectura(RepositorioResenas):
     def paginar(self, pagina, por_pagina): ...
     def exportar_csv(self): ...
 ```
+
+**Código refactorizado** (`repositorio.py` — parte ISP):
+
+```python
+from typing import Protocol
+
+
+class Readable(Protocol):
+    def obtener_por_id(self, id: int) -> dict | None: ...
+    def listar_todos(self) -> list[dict]: ...
+    def buscar(self, filtros: dict) -> list[dict]: ...
+    def paginar(self, pagina: int, por_pagina: int) -> dict: ...
+
+
+class Writable(Protocol):
+    def crear(self, datos: dict) -> dict: ...
+    def actualizar(self, id: int, datos: dict) -> dict | None: ...
+    def eliminar(self, id: int) -> bool: ...
+
+
+class Exportable(Protocol):
+    def exportar_csv(self) -> str: ...
+
+
+class Importable(Protocol):
+    def importar_csv(self, contenido: str) -> int: ...
+
+
+class Archivable(Protocol):
+    def archivar(self, id: int) -> bool: ...
+
+
+class Auditable(Protocol):
+    def obtener_historial(self, id: int) -> list[dict]: ...
+
+
+class RepositorioResenasSoloLectura:
+    """Implementa solo Readable + Exportable — sin ningún NotImplementedError."""
+    def obtener_por_id(self, id: int) -> dict | None: ...
+    def listar_todos(self) -> list[dict]: ...
+    def buscar(self, filtros: dict) -> list[dict]: ...
+    def paginar(self, pagina: int, por_pagina: int) -> dict: ...
+    def exportar_csv(self) -> str: ...
+
+
+class ServicioExportacion:
+    def __init__(self, repo: Exportable): ...   # no sabe crear ni eliminar
+
+
+class ServicioAuditoria:
+    def __init__(self, repo: Auditable): ...    # no sabe paginar ni exportar
+```
+
+**Por qué cumple ISP:** ninguna clase implementa métodos que no usa. `RepositorioResenasSoloLectura` solo declara los 5 métodos que realmente necesita, sin `raise NotImplementedError` forzados.
 
 **Tu tarea:**
 
@@ -617,6 +1005,79 @@ def test_resena_negativa_genera_alerta():
 def test_resena_demasiado_corta_lanza_error():
     ...
 ```
+
+**Código refactorizado** (`analizador.py` — parte DIP):
+
+```python
+from abc import ABC, abstractmethod
+
+
+class ClienteLLM(ABC):
+    @abstractmethod
+    def analizar_texto(self, texto: str) -> dict: ...
+
+
+class RepositorioAnalisis(ABC):
+    @abstractmethod
+    def guardar(self, resena_id: int, analisis: dict) -> None: ...
+
+
+class ServicioAlertas(ABC):
+    @abstractmethod
+    def enviar_alerta(self, mensaje: str) -> None: ...
+
+
+class AuditorEventos(ABC):
+    @abstractmethod
+    def registrar(self, evento: dict) -> None: ...
+
+
+# Implementaciones de producción
+class ClienteOpenAI(ClienteLLM): ...
+class RepositorioAnalisisPostgres(RepositorioAnalisis): ...
+class AlertaEmail(ServicioAlertas): ...
+class AuditorLogger(AuditorEventos): ...
+
+# Implementaciones para tests (sin API key ni SMTP)
+class ClienteMock(ClienteLLM):
+    def __init__(self, respuesta: dict): self.respuesta = respuesta
+    def analizar_texto(self, texto: str) -> dict: return self.respuesta
+
+class RepositorioMemoria(RepositorioAnalisis):
+    def __init__(self): self.registros = []
+    def guardar(self, resena_id: int, analisis: dict) -> None:
+        self.registros.append({"resena_id": resena_id, **analisis})
+
+class AlertaConsola(ServicioAlertas):
+    def enviar_alerta(self, mensaje: str) -> None: print(f"ALERTA: {mensaje}")
+
+class AuditorConsola(AuditorEventos):
+    def registrar(self, evento: dict) -> None: print(json.dumps(evento))
+
+
+class AnalizadorResenas:
+    def __init__(self, validador: ValidadorTexto, llm: ClienteLLM,
+                 repo: RepositorioAnalisis, alertas: ServicioAlertas, auditor: AuditorEventos):
+        self.validador = validador
+        self.llm = llm
+        self.repo = repo
+        self.alertas = alertas
+        self.auditor = auditor
+
+    def analizar(self, resena_id: int, texto: str) -> dict:
+        self.validador.validar(texto)
+        analisis = self.llm.analizar_texto(texto)
+        self.repo.guardar(resena_id, analisis)
+        if analisis["sentimiento"] == "negativo":
+            self.alertas.enviar_alerta(f"Reseña negativa #{resena_id}:\n{texto[:200]}")
+        self.auditor.registrar({"evento": "resena_analizada", "resena_id": resena_id,
+                                "sentimiento": analisis["sentimiento"], "timestamp": datetime.now().isoformat()})
+        return {**analisis, "resena_id": resena_id}
+```
+
+**Por qué cumple DIP:** `AnalizadorResenas` depende de las abstracciones `ClienteLLM`, `RepositorioAnalisis`, etc. — nunca de `ChatOpenAI` ni de `smtplib` directamente. Cambiar de OpenAI a Claude requiere solo crear `ClienteClaude(ClienteLLM)` y pasarlo al constructor. Los tests pasan sin API key ni servidor SMTP.
+
+---
 
 ## Entrega
 
