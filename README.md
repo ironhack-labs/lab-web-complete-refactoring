@@ -349,10 +349,10 @@ def generar_reporte_resenas(resenas: list[dict], formato: str) -> str:
 ```markdown
 # Reporte de reseñas — 2026-05-12
 
-| Producto | Puntuación | Sentimiento |
-|----------|------------|-------------|
-| Teclado Pro | 5/5 | positivo |
-| Ratón Basic | 2/5 | negativo |
+| Producto    | Puntuación | Sentimiento |
+| ----------- | ---------- | ----------- |
+| Teclado Pro | 5/5        | positivo    |
+| Ratón Basic | 2/5        | negativo    |
 
 **Media: 3.50/5 · Total: 2 reseñas**
 ```
@@ -636,31 +636,38 @@ lab-web-complete-refactoring/
 ## Checklist de entrega
 
 **KISS**
+
 - [ ] `limpiar_resena` no usa `reduce` ni lambdas encadenadas
 - [ ] Los 3 tests de la Parte 1 pasan
 
 **DRY**
+
 - [ ] No hay bloques `try/except/finally` con `conn.close()` repetidos
 - [ ] Añadir un nuevo recurso (ej. categorías) requiere solo escribir la SQL
 
 **SRP**
+
 - [ ] `AnalizadorResenas.analizar` tiene menos de 10 líneas
 - [ ] Cambiar el proveedor de email no requiere tocar `AnalizadorResenas`
 
 **OCP**
+
 - [ ] `ReporteMarkdown` se creó sin modificar las clases existentes
 - [ ] El endpoint de reportes usa el dict `FORMATOS`
 
 **LSP**
+
 - [ ] `AlmacenamientoConCache.obtener` nunca devuelve `None`
 - [ ] `procesar_adjuntos` no tiene checks por tipo concreto de storage
 - [ ] `test_contrato_almacenamiento` pasa para `AlmacenamientoLocal` y `AlmacenamientoConCache`
 
 **ISP**
+
 - [ ] Ninguna clase implementa `raise NotImplementedError`
 - [ ] `RepositorioResenasSoloLectura` solo implementa `Readable` y `Exportable`
 
 **DIP**
+
 - [ ] Los 3 tests de la Parte 7 pasan sin API key de OpenAI ni servidor SMTP
 - [ ] Cambiar de OpenAI a Claude requiere solo crear `ClienteClaude` y pasarlo al constructor
 
@@ -668,5 +675,5 @@ lab-web-complete-refactoring/
 
 - Implementa `main.py` con endpoints para las operaciones principales
 - Añade `AlmacenamientoS3` como implementación de `AlmacenamientoEscritura`
-- Crea `factory.py` con `crear_analizador_produccion()` y `crear_analizador_test()` 
+- Crea `factory.py` con `crear_analizador_produccion()` y `crear_analizador_test()`
 - Añade un endpoint `GET /reportes` que acepte `?formato=csv|json|txt|md`
